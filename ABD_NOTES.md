@@ -148,3 +148,46 @@ For complex resumption, ask current Claude to generate a "restart context block"
 - JetBrains Gateway / RustRover Remote Development working (via RustRover entry point, not Gateway directly).
 - First `cargo test --release` run: 26/31 pass on `nvcuda` binary; failure modes understood.
 - Notes system formalized in this file.
+
+## 2026-05-13 — Tier 1 device query: PASS on R9700 / ROCm 7.2
+
+First successful CUDA Driver API test against ZLUDA on AMD hardware in the ABD stack.
+
+**Environment**
+- Host: dell-T7910-ari-4 (Ubuntu 24.04 native)
+- GPU: AMD Radeon AI PRO R9700 (RDNA 4, **gfx1201**)
+- ROCm: 7.2.0
+- ZLUDA: this fork (`artificialbydesign/ZLUDA_NEW`), `target/release/libnvcuda.so` linked against `libamdhip64.so.7`
+- Test harness: [`artificialbydesign/zluda-tests`](https://github.com/artificialbydesign/zluda-tests) — sibling repo, tier1_device_query
+- Link mode: ZLUDA-direct (rpath to `target/release`, `-lnvcuda`). System-link mode (`-lcuda`) deferred — no NVIDIA driver on AMD-only nodes is the realistic state.
+
+**Tier 1 results (Driver API surface, no kernels)**
+
+| Check | Value |
+|---|---|
+| `cuInit(0)` | OK |
+| `cuDriverGetVersion` | 13000 (CUDA 13.0 advertised) |
+| Device count | 1 |
+| Device name | "AMD Radeon AI PRO R9700 [ZLUDA]" |
+| Total memory | 31.86 GiB |
+| **Compute capability** | **8.8** (ZLUDA-chosen, not a real NVIDIA SM) |
+| Multiprocessor count | 32 |
+| Warp size | 32 (wave32, correct for RDNA 4) |
+| Memory bus width | 256 bit |
+| Max threads/block | 1024 |
+| `cuCtxCreate` / `cuMemGetInfo` / `cuCtxDestroy` | All OK; 31.65 / 31.86 GiB free at context create |
+
+Full log: `zluda-tests/results/20260513-110649-dell-T7910-ari-4-tier1.log`
+
+**Corrections folded in from this session**
+- R9700 is **gfx1201** (RDNA 4), not gfx1101 (which is RDNA 3 / Navi 32). Earlier handoff notes had this wrong. Any build flags, env vars (`AMDGPU_TARGETS`, `PYTORCH_ROCM_ARCH`, `HCC_AMDGPU_TARGET`), or CMake target lists referencing gfx1101 need to be gfx1201 for this hardware.
+- Upstream ZLUDA now officially supports ROCm 7 (merged Dec 2025, shipped in preview.34). Single build can target ROCm 6 and 7 — only two ABI breaks between them, neither used by ZLUDA.
+
+**Known issues surfaced, deferred to tier2**
+- `ZLUDA_NEW/compiler/src/main.rs:14` has `DEFAULT_ARCH = "gfx1100"`. Doesn't affect tier1 (no kernel compilation), but will need override (env var, CLI flag, or source change) before tier2 vectorAdd, or kernels will silently target the wrong ISA.
+- `libnvcuda.so` has no SONAME set. Direct-link mode handles this fine; if we ever need system-link mode on an AMD node, we'll need a symlink or build-flag fix upstream.
+- CC=8.8 is not a real NVIDIA SM value. Tier2 `nvcc` invocations will need to target an actual SM (likely `sm_86` or `sm_89`) and let ZLUDA translate from there. PTX targeting `sm_88` would confuse `nvcc` itself.
+
+**Next**
+- Tier 2: vectorAdd kernel — first exercise of the compiler/translation path. Will determine real-world status of the gfx1100 default.
+
